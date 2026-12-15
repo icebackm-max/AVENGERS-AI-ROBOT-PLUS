@@ -2,7 +2,7 @@
 
 Multi-symbol MetaTrader 5 Expert Advisor project.
 
-## Release 2.200 — fast scalping scan
+## Release 2.300 — fast scalping scan
 - Lightweight initialization prints the started status immediately.
 - Millisecond timer default: 250 ms.
 - Round-robin scan batch: 8 broker-listed symbols per timer event.
@@ -16,7 +16,10 @@ Multi-symbol MetaTrader 5 Expert Advisor project.
 - No martingale, grid recovery, averaging down or loss-chasing.
 
 ## Risk and validation
-- Default per-trade risk: 0.25% of equity; maximum open positions: 2.
+- Default per-trade risk: 0.25% of equity; maximum open positions: 5 (configurable).
+- Combined planned stop-loss risk for this EA is capped at 1.00% of equity by default. New positions use only the remaining portfolio risk budget.
+- New entries are blocked if an existing EA position has no stop loss or its risk cannot be calculated.
+- A 50% free-margin reserve is retained by default after a proposed order; broker/account limits still take precedence.
 - The prior session drawdown entry shutdown is removed as requested. This permits continued entries after losses; it does not restore equity or guarantee that stop-losses execute at the planned price.
 - No strategy can know future market direction with certainty or guarantee profits. The indicator logic is a rules-based filter, not a trained AI model.
 - This is an MT5 EA, not a universal broker-platform bot. MT4, cTrader and proprietary platforms need separate implementations.
