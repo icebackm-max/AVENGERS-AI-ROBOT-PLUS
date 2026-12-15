@@ -1,0 +1,365 @@
+//+------------------------------------------------------------------+
+//| AVENGERS AI ROBOT+ - Weltrade Pro / MT5 automatic demo EA        |
+//| Multi-symbol EMA pullback + RSI + ATR baseline.                  |
+//| Demo-only by default. No martingale or loss-recovery grid.        |
+//+------------------------------------------------------------------+
+#property strict
+#property version   "0.2.0"
+#property description "Multi-symbol MT5 demo EA with account-currency-aware risk sizing."
+
+#include <Trade/Trade.mqh>
+
+CTrade trade;
+
+input bool            InpDemoOnly              = true;
+input bool            InpEnableNewTrades       = true;
+input ENUM_TIMEFRAMES InpSignalTimeframe       = PERIOD_M5;
+input int             InpScanIntervalSeconds  = 10;
+input int             InpMaxSymbols            = 150;
+input ulong           InpMagicNumber           = 26121501;
+input double          InpRiskPercent           = 0.25;
+input double          InpMaxSessionDrawdownPct = 5.0;
+input int             InpMaxOpenPositions      = 2;
+input int             InpMaxDeviationPoints    = 20;
+input int             InpFastEMA               = 20;
+input int             InpSlowEMA               = 50;
+input int             InpRSIPeriod             = 14;
+input int             InpATRPeriod             = 14;
+input double          InpATRStopMultiplier     = 1.5;
+input double          InpRewardRisk            = 2.0;
+input double          InpMaxSpreadToATR        = 0.15;
+
+string   g_symbols[];
+datetime g_last_bar[];
+double   g_peak_equity = 0.0;
+bool     g_drawdown_halt = false;
+datetime g_last_halt_log = 0;
+
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   if(InpRiskPercent <= 0.0 || InpRiskPercent > 1.0 ||
+      InpATRStopMultiplier <= 0.0 || InpRewardRisk <= 0.0 ||
+      InpMaxSessionDrawdownPct <= 0.0)
+   {
+      Print("Invalid risk/strategy inputs. Check settings.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+
+   trade.SetExpertMagicNumber(InpMagicNumber);
+   trade.SetDeviationInPoints(InpMaxDeviationPoints);
+   g_peak_equity = AccountInfoDouble(ACCOUNT_EQUITY);
+
+   EventSetTimer((int)MathMax(1, InpScanIntervalSeconds));
+
+   Print("AVENGERS AI ROBOT+ v0.2.0 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
+         " | Account currency=", AccountInfoString(ACCOUNT_CURRENCY),
+         " | Account mode=", (int)AccountInfoInteger(ACCOUNT_TRADE_MODE),
+         " | Risk/trade=", DoubleToString(InpRiskPercent, 2), "%");
+
+   if(InpDemoOnly && AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO)
+      Print("SAFETY: Demo-only is ON. This account is not detected as DEMO; new orders are disabled.");
+
+   ScanAndTrade();
+   return INIT_SUCCEEDED;
+}
+
+void OnDeinit(const int reason)
+{
+   EventKillTimer();
+   Print("AVENGERS AI ROBOT+ stopped. Reason=", reason);
+}
+
+void OnTick()
+{
+   // Intentionally light. Scanning is timer-driven; SL/TP are held at broker.
+}
+
+void OnTimer()
+{
+   ScanAndTrade();
+}
+
+//+------------------------------------------------------------------+
+bool TradingEnvironmentAllowed()
+{
+   if(!TerminalInfoInteger(TERMINAL_CONNECTED)) return false;
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) return false;
+   if(!MQLInfoInteger(MQL_TRADE_ALLOWED)) return false;
+
+   long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   if(InpDemoOnly && mode != ACCOUNT_TRADE_MODE_DEMO) return false;
+
+   return true;
+}
+
+bool UpdateDrawdownGuard()
+{
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(equity > g_peak_equity) g_peak_equity = equity;
+   if(g_peak_equity <= 0.0) return false;
+
+   double dd = 100.0 * (g_peak_equity - equity) / g_peak_equity;
+   if(dd >= InpMaxSessionDrawdownPct)
+   {
+      g_drawdown_halt = true;
+      if(TimeCurrent() - g_last_halt_log >= 60)
+      {
+         Print("EMERGENCY HALT: session equity drawdown ", DoubleToString(dd, 2),
+               "% reached configured limit ", DoubleToString(InpMaxSessionDrawdownPct, 2),
+               "%. No new trades will be opened. Existing broker-side SL/TP remain active.");
+         g_last_halt_log = TimeCurrent();
+      }
+   }
+   return !g_drawdown_halt;
+}
+
+int FindSymbolSlot(const string symbol)
+{
+   for(int i=0; i<ArraySize(g_symbols); i++)
+      if(g_symbols[i] == symbol) return i;
+
+   int n = ArraySize(g_symbols);
+   if(ArrayResize(g_symbols, n+1) != n+1) return -1;
+   if(ArrayResize(g_last_bar, n+1) != n+1) return -1;
+   g_symbols[n] = symbol;
+   g_last_bar[n] = 0;
+   return n;
+}
+
+int CountOurPositions()
+{
+   int count = 0;
+   for(int i=PositionsTotal()-1; i>=0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) == InpMagicNumber)
+         count++;
+   }
+   return count;
+}
+
+bool HasOurPositionOnSymbol(const string symbol)
+{
+   for(int i=PositionsTotal()-1; i>=0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) == symbol &&
+         (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagicNumber)
+         return true;
+   }
+   return false;
+}
+
+int VolumeDigits(const double step)
+{
+   for(int d=0; d<=8; d++)
+      if(MathAbs(step - NormalizeDouble(step, d)) < 0.000000001) return d;
+   return 2;
+}
+
+double CalculateVolume(const string symbol, ENUM_ORDER_TYPE order_type,
+                       const double entry, const double stop_loss)
+{
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   double risk_money = equity * InpRiskPercent / 100.0;
+   if(risk_money <= 0.0) return 0.0;
+
+   double one_lot_result = 0.0;
+   if(!OrderCalcProfit(order_type, symbol, 1.0, entry, stop_loss, one_lot_result))
+   {
+      Print("SKIP ", symbol, ": OrderCalcProfit failed. Error=", GetLastError());
+      return 0.0;
+   }
+
+   double loss_per_lot = MathAbs(one_lot_result);
+   if(loss_per_lot <= 0.0) return 0.0;
+
+   double min_vol=0.0, max_vol=0.0, step=0.0;
+   if(!SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN, min_vol) ||
+      !SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX, max_vol) ||
+      !SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP, step) || step <= 0.0)
+      return 0.0;
+
+   double raw = risk_money / loss_per_lot;
+   double volume = MathFloor(raw / step + 1e-9) * step;
+   volume = NormalizeDouble(volume, VolumeDigits(step));
+
+   if(volume < min_vol)
+   {
+      Print("SKIP ", symbol, ": broker minimum lot ", DoubleToString(min_vol, 4),
+            " exceeds risk budget. Calculated size=", DoubleToString(raw, 6),
+            " | account currency=", AccountInfoString(ACCOUNT_CURRENCY));
+      return 0.0;
+   }
+
+   volume = MathMin(volume, max_vol);
+   return volume;
+}
+
+//+------------------------------------------------------------------+
+bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
+                 double &atr_value, datetime &closed_bar_time)
+{
+   int fast_handle = iMA(symbol, InpSignalTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   int slow_handle = iMA(symbol, InpSignalTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
+   int rsi_handle  = iRSI(symbol, InpSignalTimeframe, InpRSIPeriod, PRICE_CLOSE);
+   int atr_handle  = iATR(symbol, InpSignalTimeframe, InpATRPeriod);
+
+   if(fast_handle == INVALID_HANDLE || slow_handle == INVALID_HANDLE ||
+      rsi_handle == INVALID_HANDLE || atr_handle == INVALID_HANDLE)
+   {
+      if(fast_handle != INVALID_HANDLE) IndicatorRelease(fast_handle);
+      if(slow_handle != INVALID_HANDLE) IndicatorRelease(slow_handle);
+      if(rsi_handle  != INVALID_HANDLE) IndicatorRelease(rsi_handle);
+      if(atr_handle  != INVALID_HANDLE) IndicatorRelease(atr_handle);
+      return false;
+   }
+
+   double fast[3], slow[3], rsi[3], atr[3];
+   MqlRates rates[3];
+
+   bool copied = (CopyBuffer(fast_handle, 0, 1, 3, fast) == 3 &&
+                  CopyBuffer(slow_handle, 0, 1, 3, slow) == 3 &&
+                  CopyBuffer(rsi_handle,  0, 1, 3, rsi)  == 3 &&
+                  CopyBuffer(atr_handle,  0, 1, 3, atr)  == 3 &&
+                  CopyRates(symbol, InpSignalTimeframe, 1, 3, rates) == 3);
+
+   IndicatorRelease(fast_handle);
+   IndicatorRelease(slow_handle);
+   IndicatorRelease(rsi_handle);
+   IndicatorRelease(atr_handle);
+
+   if(!copied) return false;
+
+   // CopyBuffer/CopyRates place the oldest copied bar at index 0;
+   // index 2 is the latest fully closed candle (shift 1).
+   int prev = 1;
+   int curr = 2;
+   closed_bar_time = rates[curr].time;
+   atr_value = atr[curr];
+   if(atr_value <= 0.0) return false;
+
+   bool bullish_pullback = (fast[curr] > slow[curr] &&
+                            rates[prev].close <= fast[prev] &&
+                            rates[curr].close > fast[curr] &&
+                            rsi[curr] >= 52.0 && rsi[curr] <= 68.0);
+
+   bool bearish_pullback = (fast[curr] < slow[curr] &&
+                            rates[prev].close >= fast[prev] &&
+                            rates[curr].close < fast[curr] &&
+                            rsi[curr] >= 32.0 && rsi[curr] <= 48.0);
+
+   if(bullish_pullback) { order_type = ORDER_TYPE_BUY; return true; }
+   if(bearish_pullback) { order_type = ORDER_TYPE_SELL; return true; }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+void EvaluateSymbol(const string symbol)
+{
+   if(!SymbolSelect(symbol, true)) return;
+
+   long trade_mode = 0;
+   if(!SymbolInfoInteger(symbol, SYMBOL_TRADE_MODE, trade_mode)) return;
+   if(trade_mode == SYMBOL_TRADE_MODE_DISABLED ||
+      trade_mode == SYMBOL_TRADE_MODE_CLOSEONLY) return;
+
+   int slot = FindSymbolSlot(symbol);
+   if(slot < 0) return;
+
+   ENUM_ORDER_TYPE order_type;
+   double atr = 0.0;
+   datetime bar_time = 0;
+   if(!BuildSignal(symbol, order_type, atr, bar_time)) return;
+   if(order_type == ORDER_TYPE_BUY && trade_mode == SYMBOL_TRADE_MODE_SHORTONLY) return;
+   if(order_type == ORDER_TYPE_SELL && trade_mode == SYMBOL_TRADE_MODE_LONGONLY) return;
+   if(bar_time == g_last_bar[slot]) return;
+   g_last_bar[slot] = bar_time;
+
+   if(HasOurPositionOnSymbol(symbol)) return;
+   if(CountOurPositions() >= InpMaxOpenPositions) return;
+
+   MqlTick tick;
+   if(!SymbolInfoTick(symbol, tick) || tick.ask <= 0.0 || tick.bid <= 0.0) return;
+
+   double point=0.0;
+   long digits=0, stops_level=0;
+   if(!SymbolInfoDouble(symbol, SYMBOL_POINT, point) || point <= 0.0 ||
+      !SymbolInfoInteger(symbol, SYMBOL_DIGITS, digits) ||
+      !SymbolInfoInteger(symbol, SYMBOL_TRADE_STOPS_LEVEL, stops_level)) return;
+
+   double spread = tick.ask - tick.bid;
+   if(spread > atr * InpMaxSpreadToATR)
+   {
+      Print("SKIP ", symbol, ": spread exceeds ATR filter.");
+      return;
+   }
+
+   double entry = (order_type == ORDER_TYPE_BUY) ? tick.ask : tick.bid;
+   double stop_distance = MathMax(atr * InpATRStopMultiplier,
+                                  (stops_level + 2) * point);
+   double sl = (order_type == ORDER_TYPE_BUY) ? entry - stop_distance : entry + stop_distance;
+   double tp = (order_type == ORDER_TYPE_BUY) ? entry + stop_distance * InpRewardRisk
+                                              : entry - stop_distance * InpRewardRisk;
+   sl = NormalizeDouble(sl, (int)digits);
+   tp = NormalizeDouble(tp, (int)digits);
+
+   double volume = CalculateVolume(symbol, order_type, entry, sl);
+   if(volume <= 0.0) return;
+
+   double margin = 0.0;
+   if(!OrderCalcMargin(order_type, symbol, volume, entry, margin))
+   {
+      Print("SKIP ", symbol, ": margin calculation failed.");
+      return;
+   }
+   if(margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+   {
+      Print("SKIP ", symbol, ": insufficient free margin.");
+      return;
+   }
+
+   trade.SetTypeFillingBySymbol(symbol);
+   bool sent = false;
+   if(order_type == ORDER_TYPE_BUY)
+      sent = trade.Buy(volume, symbol, 0.0, sl, tp, "AVENGERS AI ROBOT+");
+   else
+      sent = trade.Sell(volume, symbol, 0.0, sl, tp, "AVENGERS AI ROBOT+");
+
+   if(!sent)
+   {
+      Print("ORDER FAILED ", symbol, " retcode=", trade.ResultRetcode(),
+            " | ", trade.ResultRetcodeDescription());
+      return;
+   }
+
+   Print("ORDER SENT ", (order_type == ORDER_TYPE_BUY ? "BUY " : "SELL "),
+         symbol, " volume=", DoubleToString(volume, 4),
+         " SL=", DoubleToString(sl, (int)digits),
+         " TP=", DoubleToString(tp, (int)digits),
+         " account_currency=", AccountInfoString(ACCOUNT_CURRENCY),
+         " | retcode=", trade.ResultRetcodeDescription());
+}
+
+//+------------------------------------------------------------------+
+void ScanAndTrade()
+{
+   if(!UpdateDrawdownGuard()) return;
+   if(!InpEnableNewTrades) return;
+   if(!TradingEnvironmentAllowed()) return;
+
+   int total = SymbolsTotal(true); // Scan symbols visible in Market Watch.
+   int limit = (int)MathMin(total, InpMaxSymbols);
+
+   for(int i=0; i<limit; i++)
+   {
+      if(g_drawdown_halt) break;
+      string symbol = SymbolName(i, true);
+      if(symbol == "") continue;
+      EvaluateSymbol(symbol);
+   }
+}
+//+------------------------------------------------------------------+
