@@ -1,46 +1,44 @@
 //+------------------------------------------------------------------+
-//| AVENGERS AI ROBOT+ - Weltrade Pro / MT5 automatic demo EA        |
-//| Multi-symbol EMA pullback + RSI + ATR baseline.                  |
-//| Demo-only by default. No martingale or loss-recovery grid.        |
+//| AVENGERS AI ROBOT+ - Multi-broker MT5 Expert Advisor              |
+//| Multi-symbol trend-confirmed EMA + RSI + ADX + ATR strategy.     |
+//| Broker-permission based. No martingale or loss-recovery grid.    |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "2.000"
-#property description "Multi-symbol MT5 demo EA with account-currency-aware risk sizing."
+#property version   "2.100"
+#property description "Multi-broker multi-symbol MT5 EA with trend filters and account-currency-aware risk sizing."
 
 #include <Trade/Trade.mqh>
 
 CTrade trade;
 
-input bool            InpDemoOnly              = true;
 input bool            InpEnableNewTrades       = true;
 input ENUM_TIMEFRAMES InpSignalTimeframe       = PERIOD_M5;
-input int             InpScanIntervalSeconds  = 10;
-input int             InpMaxSymbols            = 150;
+input ENUM_TIMEFRAMES InpTrendTimeframe        = PERIOD_M15;
+input int             InpScanIntervalSeconds  = 5;
+input int             InpMaxSymbols            = 0; // 0 = scan every Market Watch symbol
 input ulong           InpMagicNumber           = 26121501;
 input double          InpRiskPercent           = 0.25;
-input double          InpMaxSessionDrawdownPct = 5.0;
 input int             InpMaxOpenPositions      = 2;
 input int             InpMaxDeviationPoints    = 20;
 input int             InpFastEMA               = 20;
 input int             InpSlowEMA               = 50;
 input int             InpRSIPeriod             = 14;
 input int             InpATRPeriod             = 14;
+input int             InpADXPeriod             = 14;
+input double          InpMinimumADX            = 18.0;
 input double          InpATRStopMultiplier     = 1.5;
 input double          InpRewardRisk            = 2.0;
 input double          InpMaxSpreadToATR        = 0.15;
 
 string   g_symbols[];
 datetime g_last_bar[];
-double   g_peak_equity = 0.0;
-bool     g_drawdown_halt = false;
-datetime g_last_halt_log = 0;
 
 //+------------------------------------------------------------------+
 int OnInit()
 {
    if(InpRiskPercent <= 0.0 || InpRiskPercent > 1.0 ||
       InpATRStopMultiplier <= 0.0 || InpRewardRisk <= 0.0 ||
-      InpMaxSessionDrawdownPct <= 0.0)
+      InpMinimumADX < 0.0)
    {
       Print("Invalid risk/strategy inputs. Check settings.");
       return INIT_PARAMETERS_INCORRECT;
@@ -48,17 +46,12 @@ int OnInit()
 
    trade.SetExpertMagicNumber(InpMagicNumber);
    trade.SetDeviationInPoints(InpMaxDeviationPoints);
-   g_peak_equity = AccountInfoDouble(ACCOUNT_EQUITY);
-
    EventSetTimer((int)MathMax(1, InpScanIntervalSeconds));
 
-   Print("AVENGERS AI ROBOT+ v2.000 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
+   Print("AVENGERS AI ROBOT+ v2.100 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
          " | Account currency=", AccountInfoString(ACCOUNT_CURRENCY),
          " | Account mode=", (int)AccountInfoInteger(ACCOUNT_TRADE_MODE),
          " | Risk/trade=", DoubleToString(InpRiskPercent, 2), "%");
-
-   if(InpDemoOnly && AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO)
-      Print("SAFETY: Demo-only is ON. This account is not detected as DEMO; new orders are disabled.");
 
    ScanAndTrade();
    return INIT_SUCCEEDED;
@@ -88,30 +81,8 @@ bool TradingEnvironmentAllowed()
    if(!MQLInfoInteger(MQL_TRADE_ALLOWED)) return false;
 
    long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
-   if(InpDemoOnly && mode != ACCOUNT_TRADE_MODE_DEMO) return false;
 
    return true;
-}
-
-bool UpdateDrawdownGuard()
-{
-   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
-   if(equity > g_peak_equity) g_peak_equity = equity;
-   if(g_peak_equity <= 0.0) return false;
-
-   double dd = 100.0 * (g_peak_equity - equity) / g_peak_equity;
-   if(dd >= InpMaxSessionDrawdownPct)
-   {
-      g_drawdown_halt = true;
-      if(TimeCurrent() - g_last_halt_log >= 60)
-      {
-         Print("EMERGENCY HALT: session equity drawdown ", DoubleToString(dd, 2),
-               "% reached configured limit ", DoubleToString(InpMaxSessionDrawdownPct, 2),
-               "%. No new trades will be opened. Existing broker-side SL/TP remain active.");
-         g_last_halt_log = TimeCurrent();
-      }
-   }
-   return !g_drawdown_halt;
 }
 
 int FindSymbolSlot(const string symbol)
@@ -207,32 +178,48 @@ bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
    int slow_handle = iMA(symbol, InpSignalTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
    int rsi_handle  = iRSI(symbol, InpSignalTimeframe, InpRSIPeriod, PRICE_CLOSE);
    int atr_handle  = iATR(symbol, InpSignalTimeframe, InpATRPeriod);
+   int adx_handle  = iADX(symbol, InpSignalTimeframe, InpADXPeriod);
+   int trend_fast_handle = iMA(symbol, InpTrendTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
+   int trend_slow_handle = iMA(symbol, InpTrendTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
 
    if(fast_handle == INVALID_HANDLE || slow_handle == INVALID_HANDLE ||
-      rsi_handle == INVALID_HANDLE || atr_handle == INVALID_HANDLE)
+      rsi_handle == INVALID_HANDLE || atr_handle == INVALID_HANDLE ||
+      adx_handle == INVALID_HANDLE || trend_fast_handle == INVALID_HANDLE ||
+      trend_slow_handle == INVALID_HANDLE)
    {
       if(fast_handle != INVALID_HANDLE) IndicatorRelease(fast_handle);
       if(slow_handle != INVALID_HANDLE) IndicatorRelease(slow_handle);
       if(rsi_handle  != INVALID_HANDLE) IndicatorRelease(rsi_handle);
       if(atr_handle  != INVALID_HANDLE) IndicatorRelease(atr_handle);
+      if(adx_handle  != INVALID_HANDLE) IndicatorRelease(adx_handle);
+      if(trend_fast_handle != INVALID_HANDLE) IndicatorRelease(trend_fast_handle);
+      if(trend_slow_handle != INVALID_HANDLE) IndicatorRelease(trend_slow_handle);
       return false;
    }
 
-   double fast[3], slow[3], rsi[3], atr[3];
+   double fast[3], slow[3], rsi[3], atr[3], adx[1];
+   double trend_fast[1], trend_slow[1];
    MqlRates rates[3];
 
    bool copied = (CopyBuffer(fast_handle, 0, 1, 3, fast) == 3 &&
                   CopyBuffer(slow_handle, 0, 1, 3, slow) == 3 &&
                   CopyBuffer(rsi_handle,  0, 1, 3, rsi)  == 3 &&
                   CopyBuffer(atr_handle,  0, 1, 3, atr)  == 3 &&
+                  CopyBuffer(adx_handle, 0, 0, 1, adx) == 1 &&
+                  CopyBuffer(trend_fast_handle, 0, 1, 1, trend_fast) == 1 &&
+                  CopyBuffer(trend_slow_handle, 0, 1, 1, trend_slow) == 1 &&
                   CopyRates(symbol, InpSignalTimeframe, 1, 3, rates) == 3);
 
    IndicatorRelease(fast_handle);
    IndicatorRelease(slow_handle);
    IndicatorRelease(rsi_handle);
    IndicatorRelease(atr_handle);
+   IndicatorRelease(adx_handle);
+   IndicatorRelease(trend_fast_handle);
+   IndicatorRelease(trend_slow_handle);
 
    if(!copied) return false;
+   if(adx[0] < InpMinimumADX) return false;
 
    // CopyBuffer/CopyRates place the oldest copied bar at index 0;
    // index 2 is the latest fully closed candle (shift 1).
@@ -242,12 +229,15 @@ bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
    atr_value = atr[curr];
    if(atr_value <= 0.0) return false;
 
-   bool bullish_pullback = (fast[curr] > slow[curr] &&
+   bool higher_tf_bull = (trend_fast[0] > trend_slow[0]);
+   bool higher_tf_bear = (trend_fast[0] < trend_slow[0]);
+
+   bool bullish_pullback = (higher_tf_bull && fast[curr] > slow[curr] &&
                             rates[prev].close <= fast[prev] &&
                             rates[curr].close > fast[curr] &&
                             rsi[curr] >= 52.0 && rsi[curr] <= 68.0);
 
-   bool bearish_pullback = (fast[curr] < slow[curr] &&
+   bool bearish_pullback = (higher_tf_bear && fast[curr] < slow[curr] &&
                             rates[prev].close >= fast[prev] &&
                             rates[curr].close < fast[curr] &&
                             rsi[curr] >= 32.0 && rsi[curr] <= 48.0);
@@ -347,16 +337,14 @@ void EvaluateSymbol(const string symbol)
 //+------------------------------------------------------------------+
 void ScanAndTrade()
 {
-   if(!UpdateDrawdownGuard()) return;
    if(!InpEnableNewTrades) return;
    if(!TradingEnvironmentAllowed()) return;
 
    int total = SymbolsTotal(true); // Scan symbols visible in Market Watch.
-   int limit = (int)MathMin(total, InpMaxSymbols);
+   int limit = (InpMaxSymbols <= 0) ? total : (int)MathMin(total, InpMaxSymbols);
 
    for(int i=0; i<limit; i++)
    {
-      if(g_drawdown_halt) break;
       string symbol = SymbolName(i, true);
       if(symbol == "") continue;
       EvaluateSymbol(symbol);
