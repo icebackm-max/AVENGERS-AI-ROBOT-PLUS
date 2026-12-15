@@ -408,7 +408,7 @@ void ScanAndTradeBatch()
    g_last_scanned_count = scanned;
    g_last_scan_time = TimeCurrent();
 
-   string status = TradingEnvironmentAllowed() ? "TRADING PERMISSION ON" : "ANALYSIS ONLY - PERMISSION OFF";
+   string status = (InpEnableNewTrades && TradingEnvironmentAllowed()) ? "TRADING PERMISSION ON" : "ANALYSIS ONLY - TRADING SWITCH/PERMISSION OFF";
    Comment("AVENGERS AI ROBOT+ v2.200\n",
            "Status: ", status, "\n",
            "Broker: ", AccountInfoString(ACCOUNT_SERVER), " | Currency: ", AccountInfoString(ACCOUNT_CURRENCY), "\n",
