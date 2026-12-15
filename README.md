@@ -5,7 +5,7 @@ A multi-symbol MetaTrader 5 Expert Advisor project. The EA is designed to read t
 ## Current EA release
 
 Source: `bot/mt5/AVENGERS_AI_ROBOT_PLUS.mq5`  
-Version: `2.100` (source review updates are being prepared; compile in MetaEditor before use).
+Version: `2.100` (reviewed source; MetaEditor compilation and Strategy Tester validation are still required).
 
 ### Signal logic
 - Evaluates completed M5 candles; no intrabar/random tick entries.
