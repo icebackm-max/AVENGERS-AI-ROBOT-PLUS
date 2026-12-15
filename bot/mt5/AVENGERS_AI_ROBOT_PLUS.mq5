@@ -299,6 +299,7 @@ void EvaluateSymbol(const string symbol)
    if(!data_ready) return; // Retry next scan if broker history is still loading.
    g_last_bar[slot] = latest_closed_bar; // Evaluate each completed signal candle only once.
    if(!has_signal) return;
+   if(!InpEnableNewTrades) return;
    if(!TradingEnvironmentAllowed()) return;
    if(order_type == ORDER_TYPE_BUY && trade_mode == SYMBOL_TRADE_MODE_SHORTONLY) return;
    if(order_type == ORDER_TYPE_SELL && trade_mode == SYMBOL_TRADE_MODE_LONGONLY) return;
