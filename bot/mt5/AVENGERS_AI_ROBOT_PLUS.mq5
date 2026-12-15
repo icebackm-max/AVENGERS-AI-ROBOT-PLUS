@@ -129,6 +129,18 @@ int VolumeDigits(const double step)
    return 2;
 }
 
+double NormalizePriceToTick(const string symbol, const double price, const bool round_up)
+{
+   double tick_size = 0.0;
+   long digits = 0;
+   if(!SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE, tick_size) || tick_size <= 0.0)
+      tick_size = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   SymbolInfoInteger(symbol, SYMBOL_DIGITS, digits);
+   double units = price / tick_size;
+   double rounded = round_up ? MathCeil(units - 1e-9) : MathFloor(units + 1e-9);
+   return NormalizeDouble(rounded * tick_size, (int)digits);
+}
+
 double CalculateVolume(const string symbol, ENUM_ORDER_TYPE order_type,
                        const double entry, const double stop_loss)
 {
@@ -195,7 +207,7 @@ bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
       return false;
    }
 
-   double fast[3], slow[3], rsi[3], atr[3], adx[1];
+   double fast[3], slow[3], rsi[3], atr[3], adx[1], plus_di[1], minus_di[1];
    double trend_fast[1], trend_slow[1];
    MqlRates rates[3];
 
@@ -204,6 +216,8 @@ bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
                   CopyBuffer(rsi_handle,  0, 1, 3, rsi)  == 3 &&
                   CopyBuffer(atr_handle,  0, 1, 3, atr)  == 3 &&
                   CopyBuffer(adx_handle, 0, 1, 1, adx) == 1 &&
+                  CopyBuffer(adx_handle, 1, 1, 1, plus_di) == 1 &&
+                  CopyBuffer(adx_handle, 2, 1, 1, minus_di) == 1 &&
                   CopyBuffer(trend_fast_handle, 0, 1, 1, trend_fast) == 1 &&
                   CopyBuffer(trend_slow_handle, 0, 1, 1, trend_slow) == 1 &&
                   CopyRates(symbol, InpSignalTimeframe, 1, 3, rates) == 3);
@@ -230,12 +244,14 @@ bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
    bool higher_tf_bull = (trend_fast[0] > trend_slow[0]);
    bool higher_tf_bear = (trend_fast[0] < trend_slow[0]);
 
-   bool bullish_pullback = (higher_tf_bull && fast[curr] > slow[curr] &&
+   bool bullish_pullback = (higher_tf_bull && plus_di[0] > minus_di[0] &&
+                            fast[curr] > slow[curr] &&
                             rates[prev].close <= fast[prev] &&
                             rates[curr].close > fast[curr] &&
                             rsi[curr] >= 52.0 && rsi[curr] <= 68.0);
 
-   bool bearish_pullback = (higher_tf_bear && fast[curr] < slow[curr] &&
+   bool bearish_pullback = (higher_tf_bear && minus_di[0] > plus_di[0] &&
+                            fast[curr] < slow[curr] &&
                             rates[prev].close >= fast[prev] &&
                             rates[curr].close < fast[curr] &&
                             rsi[curr] >= 32.0 && rsi[curr] <= 48.0);
@@ -257,15 +273,17 @@ void EvaluateSymbol(const string symbol)
 
    int slot = FindSymbolSlot(symbol);
    if(slot < 0) return;
+   datetime latest_closed_bar = iTime(symbol, InpSignalTimeframe, 1);
+   if(latest_closed_bar <= 0 || latest_closed_bar == g_last_bar[slot]) return;
 
    ENUM_ORDER_TYPE order_type;
    double atr = 0.0;
    datetime bar_time = 0;
-   if(!BuildSignal(symbol, order_type, atr, bar_time)) return;
+   bool has_signal = BuildSignal(symbol, order_type, atr, bar_time);
+   g_last_bar[slot] = latest_closed_bar; // Evaluate each completed signal candle only once.
+   if(!has_signal) return;
    if(order_type == ORDER_TYPE_BUY && trade_mode == SYMBOL_TRADE_MODE_SHORTONLY) return;
    if(order_type == ORDER_TYPE_SELL && trade_mode == SYMBOL_TRADE_MODE_LONGONLY) return;
-   if(bar_time == g_last_bar[slot]) return;
-   g_last_bar[slot] = bar_time;
 
    if(HasOurPositionOnSymbol(symbol)) return;
    if(CountOurPositions() >= InpMaxOpenPositions) return;
@@ -292,8 +310,16 @@ void EvaluateSymbol(const string symbol)
    double sl = (order_type == ORDER_TYPE_BUY) ? entry - stop_distance : entry + stop_distance;
    double tp = (order_type == ORDER_TYPE_BUY) ? entry + stop_distance * InpRewardRisk
                                               : entry - stop_distance * InpRewardRisk;
-   sl = NormalizeDouble(sl, (int)digits);
-   tp = NormalizeDouble(tp, (int)digits);
+   if(order_type == ORDER_TYPE_BUY)
+   {
+      sl = NormalizePriceToTick(symbol, sl, false);
+      tp = NormalizePriceToTick(symbol, tp, true);
+   }
+   else
+   {
+      sl = NormalizePriceToTick(symbol, sl, true);
+      tp = NormalizePriceToTick(symbol, tp, false);
+   }
 
    double volume = CalculateVolume(symbol, order_type, entry, sl);
    if(volume <= 0.0) return;
@@ -317,9 +343,13 @@ void EvaluateSymbol(const string symbol)
    else
       sent = trade.Sell(volume, symbol, 0.0, sl, tp, "AVENGERS AI ROBOT+");
 
-   if(!sent)
+   uint retcode = trade.ResultRetcode();
+   bool accepted = sent && (retcode == TRADE_RETCODE_DONE ||
+                            retcode == TRADE_RETCODE_PLACED ||
+                            retcode == TRADE_RETCODE_DONE_PARTIAL);
+   if(!accepted)
    {
-      Print("ORDER FAILED ", symbol, " retcode=", trade.ResultRetcode(),
+      Print("ORDER FAILED ", symbol, " bool=", sent, " retcode=", retcode,
             " | ", trade.ResultRetcodeDescription());
       return;
    }
