@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: avengers-ai-robot-plus-api
+    runtime: python
+    plan: starter
+    rootDir: bot/backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
