@@ -14,7 +14,7 @@ CTrade trade;
 input bool            InpEnableNewTrades       = true;
 input ENUM_TIMEFRAMES InpSignalTimeframe       = PERIOD_M1;
 input ENUM_TIMEFRAMES InpTrendTimeframe        = PERIOD_M5;
-input int             InpScanIntervalSeconds  = 1;
+input int             InpScanIntervalMilliseconds = 250;
 input int             InpSymbolsPerScan        = 8; // Round-robin batch each timer tick.
 input int             InpMaxSymbols            = 0; // 0 = all symbols published by broker
 input ulong           InpMagicNumber           = 26121501;
@@ -45,7 +45,7 @@ int OnInit()
       InpATRStopMultiplier <= 0.0 || InpRewardRisk <= 0.0 ||
       InpMinimumADX < 0.0 || InpMinimumADX > 100.0 ||
       InpMaxSpreadToATR <= 0.0 || InpMaxOpenPositions < 1 ||
-      InpScanIntervalSeconds < 1 || InpSymbolsPerScan < 1 || InpFastEMA < 2 ||
+      InpScanIntervalMilliseconds < 100 || InpSymbolsPerScan < 1 || InpFastEMA < 2 ||
       InpSlowEMA <= InpFastEMA || InpRSIPeriod < 2 ||
       InpATRPeriod < 2 || InpADXPeriod < 2)
    {
@@ -55,7 +55,7 @@ int OnInit()
 
    trade.SetExpertMagicNumber(InpMagicNumber);
    trade.SetDeviationInPoints(InpMaxDeviationPoints);
-   EventSetTimer((int)MathMax(1, InpScanIntervalSeconds));
+   EventSetMillisecondTimer((uint)MathMax(100, InpScanIntervalMilliseconds));
 
    Print("AVENGERS AI ROBOT+ v2.200 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
          " | Account currency=", AccountInfoString(ACCOUNT_CURRENCY),
@@ -63,15 +63,15 @@ int OnInit()
          " | Risk/trade=", DoubleToString(InpRiskPercent, 2), "%",
          " | Signal=", EnumToString(InpSignalTimeframe),
          " | Trend=", EnumToString(InpTrendTimeframe),
-         " | Scan=", InpScanIntervalSeconds, "s");
+         " | Scan=", InpScanIntervalMilliseconds, "ms");
 
-   ScanAndTradeBatch(); // Begin immediately; remaining symbols are scanned in timer batches.
    return INIT_SUCCEEDED;
 }
 
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   Comment("");
    Print("AVENGERS AI ROBOT+ stopped. Reason=", reason);
 }
 
@@ -412,7 +412,7 @@ void ScanAndTradeBatch()
            "Status: ", status, "\n",
            "Broker: ", AccountInfoString(ACCOUNT_SERVER), " | Currency: ", AccountInfoString(ACCOUNT_CURRENCY), "\n",
            "Symbols available: ", limit, " | Last batch: ", g_last_scanned_count, "\n",
-           "Scan interval: ", InpScanIntervalSeconds, " sec | Full cycles: ", g_full_scan_cycles, "\n",
+           "Scan interval: ", InpScanIntervalMilliseconds, " ms | Full cycles: ", g_full_scan_cycles, "\n",
            "Signal: ", EnumToString(InpSignalTimeframe), " | Direction: ", EnumToString(InpTrendTimeframe), "\n",
            "Last scan: ", TimeToString(g_last_scan_time, TIME_SECONDS));
 }
