@@ -38,7 +38,11 @@ int OnInit()
 {
    if(InpRiskPercent <= 0.0 || InpRiskPercent > 1.0 ||
       InpATRStopMultiplier <= 0.0 || InpRewardRisk <= 0.0 ||
-      InpMinimumADX < 0.0)
+      InpMinimumADX < 0.0 || InpMinimumADX > 100.0 ||
+      InpMaxSpreadToATR <= 0.0 || InpMaxOpenPositions < 1 ||
+      InpScanIntervalSeconds < 1 || InpFastEMA < 2 ||
+      InpSlowEMA <= InpFastEMA || InpRSIPeriod < 2 ||
+      InpATRPeriod < 2 || InpADXPeriod < 2)
    {
       Print("Invalid risk/strategy inputs. Check settings.");
       return INIT_PARAMETERS_INCORRECT;
@@ -79,6 +83,8 @@ bool TradingEnvironmentAllowed()
    if(!TerminalInfoInteger(TERMINAL_CONNECTED)) return false;
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) return false;
    if(!MQLInfoInteger(MQL_TRADE_ALLOWED)) return false;
+   if(!AccountInfoInteger(ACCOUNT_TRADE_ALLOWED)) return false;
+   if(!AccountInfoInteger(ACCOUNT_TRADE_EXPERT)) return false;
 
    return true;
 }
@@ -135,6 +141,7 @@ double NormalizePriceToTick(const string symbol, const double price, const bool 
    long digits = 0;
    if(!SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE, tick_size) || tick_size <= 0.0)
       tick_size = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   if(tick_size <= 0.0) return price;
    SymbolInfoInteger(symbol, SYMBOL_DIGITS, digits);
    double units = price / tick_size;
    double rounded = round_up ? MathCeil(units - 1e-9) : MathFloor(units + 1e-9);
@@ -182,7 +189,7 @@ double CalculateVolume(const string symbol, ENUM_ORDER_TYPE order_type,
 
 //+------------------------------------------------------------------+
 bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
-                 double &atr_value, datetime &closed_bar_time)
+                 double &atr_value)
 {
    int fast_handle = iMA(symbol, InpSignalTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
    int slow_handle = iMA(symbol, InpSignalTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
@@ -237,7 +244,6 @@ bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
    // index 2 is the latest fully closed candle (shift 1).
    int prev = 1;
    int curr = 2;
-   closed_bar_time = rates[curr].time;
    atr_value = atr[curr];
    if(atr_value <= 0.0) return false;
 
@@ -278,8 +284,7 @@ void EvaluateSymbol(const string symbol)
 
    ENUM_ORDER_TYPE order_type;
    double atr = 0.0;
-   datetime bar_time = 0;
-   bool has_signal = BuildSignal(symbol, order_type, atr, bar_time);
+   bool has_signal = BuildSignal(symbol, order_type, atr);
    g_last_bar[slot] = latest_closed_bar; // Evaluate each completed signal candle only once.
    if(!has_signal) return;
    if(order_type == ORDER_TYPE_BUY && trade_mode == SYMBOL_TRADE_MODE_SHORTONLY) return;
