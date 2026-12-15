@@ -4,7 +4,7 @@
 //| Demo-only by default. No martingale or loss-recovery grid.        |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "0.2.0"
+#property version   "2.000"
 #property description "Multi-symbol MT5 demo EA with account-currency-aware risk sizing."
 
 #include <Trade/Trade.mqh>
@@ -52,7 +52,7 @@ int OnInit()
 
    EventSetTimer((int)MathMax(1, InpScanIntervalSeconds));
 
-   Print("AVENGERS AI ROBOT+ v0.2.0 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
+   Print("AVENGERS AI ROBOT+ v2.000 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
          " | Account currency=", AccountInfoString(ACCOUNT_CURRENCY),
          " | Account mode=", (int)AccountInfoInteger(ACCOUNT_TRADE_MODE),
          " | Risk/trade=", DoubleToString(InpRiskPercent, 2), "%");
