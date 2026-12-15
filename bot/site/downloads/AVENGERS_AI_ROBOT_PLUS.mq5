@@ -174,9 +174,9 @@ double CurrentPortfolioRiskMoney()
       double sl = PositionGetDouble(POSITION_SL);
       if(sl <= 0.0) return -1.0;
       ENUM_POSITION_TYPE ptype = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
-      ENUM_ORDER_TYPE close_type = (ptype == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+      ENUM_ORDER_TYPE position_type = (ptype == POSITION_TYPE_BUY) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
       double result = 0.0;
-      if(!OrderCalcProfit(close_type, symbol, volume, open_price, sl, result)) return -1.0;
+      if(!OrderCalcProfit(position_type, symbol, volume, open_price, sl, result)) return -1.0;
       if(result < 0.0) total_risk += MathAbs(result);
    }
    return total_risk;
