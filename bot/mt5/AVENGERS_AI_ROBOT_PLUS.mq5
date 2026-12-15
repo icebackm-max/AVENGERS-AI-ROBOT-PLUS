@@ -4,7 +4,7 @@
 //| Broker-permission based. No martingale or loss-recovery grid.    |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "2.200"
+#property version   "2.300"
 #property description "Multi-broker multi-symbol MT5 EA with trend filters and account-currency-aware risk sizing."
 
 #include <Trade/Trade.mqh>
@@ -19,7 +19,9 @@ input int             InpSymbolsPerScan        = 8; // Round-robin batch each ti
 input int             InpMaxSymbols            = 0; // 0 = all symbols published by broker
 input ulong           InpMagicNumber           = 26121501;
 input double          InpRiskPercent           = 0.25;
-input int             InpMaxOpenPositions      = 2;
+input double          InpMaxPortfolioRiskPercent = 1.00;
+input double          InpMinFreeMarginReservePercent = 50.0;
+input int             InpMaxOpenPositions      = 5;
 input int             InpMaxDeviationPoints    = 20;
 input int             InpFastEMA               = 20;
 input int             InpSlowEMA               = 50;
@@ -45,6 +47,8 @@ int OnInit()
       InpATRStopMultiplier <= 0.0 || InpRewardRisk <= 0.0 ||
       InpMinimumADX < 0.0 || InpMinimumADX > 100.0 ||
       InpMaxSpreadToATR <= 0.0 || InpMaxOpenPositions < 1 ||
+      InpMaxPortfolioRiskPercent <= 0.0 || InpMaxPortfolioRiskPercent > 5.0 ||
+      InpMinFreeMarginReservePercent < 0.0 || InpMinFreeMarginReservePercent >= 100.0 ||
       InpScanIntervalMilliseconds < 100 || InpSymbolsPerScan < 1 || InpFastEMA < 2 ||
       InpSlowEMA <= InpFastEMA || InpRSIPeriod < 2 ||
       InpATRPeriod < 2 || InpADXPeriod < 2)
@@ -57,7 +61,7 @@ int OnInit()
    trade.SetDeviationInPoints(InpMaxDeviationPoints);
    EventSetMillisecondTimer((uint)MathMax(100, InpScanIntervalMilliseconds));
 
-   Print("AVENGERS AI ROBOT+ v2.200 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
+   Print("AVENGERS AI ROBOT+ v2.300 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
          " | Account currency=", AccountInfoString(ACCOUNT_CURRENCY),
          " | Account mode=", (int)AccountInfoInteger(ACCOUNT_TRADE_MODE),
          " | Risk/trade=", DoubleToString(InpRiskPercent, 2), "%",
@@ -156,11 +160,37 @@ double NormalizePriceToTick(const string symbol, const double price, const bool 
    return NormalizeDouble(rounded * tick_size, (int)digits);
 }
 
+double CurrentPortfolioRiskMoney()
+{
+   double total_risk = 0.0;
+   for(int i=PositionsTotal()-1; i>=0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+      string symbol = PositionGetString(POSITION_SYMBOL);
+      double volume = PositionGetDouble(POSITION_VOLUME);
+      double open_price = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl = PositionGetDouble(POSITION_SL);
+      if(sl <= 0.0) return -1.0;
+      ENUM_POSITION_TYPE ptype = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+      ENUM_ORDER_TYPE close_type = (ptype == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+      double result = 0.0;
+      if(!OrderCalcProfit(close_type, symbol, volume, open_price, sl, result)) return -1.0;
+      if(result < 0.0) total_risk += MathAbs(result);
+   }
+   return total_risk;
+}
+
 double CalculateVolume(const string symbol, ENUM_ORDER_TYPE order_type,
                        const double entry, const double stop_loss)
 {
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
-   double risk_money = equity * InpRiskPercent / 100.0;
+   double current_risk = CurrentPortfolioRiskMoney();
+   if(equity <= 0.0 || current_risk < 0.0) return 0.0;
+   double per_trade_budget = equity * InpRiskPercent / 100.0;
+   double portfolio_budget = equity * InpMaxPortfolioRiskPercent / 100.0 - current_risk;
+   double risk_money = MathMin(per_trade_budget, portfolio_budget);
    if(risk_money <= 0.0) return 0.0;
 
    double one_lot_result = 0.0;
@@ -349,9 +379,11 @@ void EvaluateSymbol(const string symbol)
       Print("SKIP ", symbol, ": margin calculation failed.");
       return;
    }
-   if(margin > AccountInfoDouble(ACCOUNT_MARGIN_FREE))
+   double free_margin = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+   double margin_reserve = free_margin * InpMinFreeMarginReservePercent / 100.0;
+   if(margin > free_margin - margin_reserve)
    {
-      Print("SKIP ", symbol, ": insufficient free margin.");
+      Print("SKIP ", symbol, ": insufficient free margin after reserve.");
       return;
    }
 
@@ -409,7 +441,7 @@ void ScanAndTradeBatch()
    g_last_scan_time = TimeCurrent();
 
    string status = (InpEnableNewTrades && TradingEnvironmentAllowed()) ? "TRADING PERMISSION ON" : "ANALYSIS ONLY - TRADING SWITCH/PERMISSION OFF";
-   Comment("AVENGERS AI ROBOT+ v2.200\n",
+   Comment("AVENGERS AI ROBOT+ v2.300\n",
            "Status: ", status, "\n",
            "Broker: ", AccountInfoString(ACCOUNT_SERVER), " | Currency: ", AccountInfoString(ACCOUNT_CURRENCY), "\n",
            "Symbols available: ", limit, " | Last batch: ", g_last_scanned_count, "\n",
