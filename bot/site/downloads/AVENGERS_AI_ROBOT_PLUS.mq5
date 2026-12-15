@@ -4,7 +4,7 @@
 //| Broker-permission based. No martingale or loss-recovery grid.    |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "2.100"
+#property version   "2.200"
 #property description "Multi-broker multi-symbol MT5 EA with trend filters and account-currency-aware risk sizing."
 
 #include <Trade/Trade.mqh>
@@ -12,10 +12,11 @@
 CTrade trade;
 
 input bool            InpEnableNewTrades       = true;
-input ENUM_TIMEFRAMES InpSignalTimeframe       = PERIOD_M5;
-input ENUM_TIMEFRAMES InpTrendTimeframe        = PERIOD_M15;
-input int             InpScanIntervalSeconds  = 5;
-input int             InpMaxSymbols            = 0; // 0 = scan every Market Watch symbol
+input ENUM_TIMEFRAMES InpSignalTimeframe       = PERIOD_M1;
+input ENUM_TIMEFRAMES InpTrendTimeframe        = PERIOD_M5;
+input int             InpScanIntervalMilliseconds = 250;
+input int             InpSymbolsPerScan        = 8; // Round-robin batch each timer tick.
+input int             InpMaxSymbols            = 0; // 0 = all symbols published by broker
 input ulong           InpMagicNumber           = 26121501;
 input double          InpRiskPercent           = 0.25;
 input int             InpMaxOpenPositions      = 2;
@@ -32,6 +33,10 @@ input double          InpMaxSpreadToATR        = 0.15;
 
 string   g_symbols[];
 datetime g_last_bar[];
+int      g_scan_index = 0;
+int      g_last_scanned_count = 0;
+int      g_full_scan_cycles = 0;
+datetime g_last_scan_time = 0;
 
 //+------------------------------------------------------------------+
 int OnInit()
@@ -40,7 +45,7 @@ int OnInit()
       InpATRStopMultiplier <= 0.0 || InpRewardRisk <= 0.0 ||
       InpMinimumADX < 0.0 || InpMinimumADX > 100.0 ||
       InpMaxSpreadToATR <= 0.0 || InpMaxOpenPositions < 1 ||
-      InpScanIntervalSeconds < 1 || InpFastEMA < 2 ||
+      InpScanIntervalMilliseconds < 100 || InpSymbolsPerScan < 1 || InpFastEMA < 2 ||
       InpSlowEMA <= InpFastEMA || InpRSIPeriod < 2 ||
       InpATRPeriod < 2 || InpADXPeriod < 2)
    {
@@ -50,20 +55,23 @@ int OnInit()
 
    trade.SetExpertMagicNumber(InpMagicNumber);
    trade.SetDeviationInPoints(InpMaxDeviationPoints);
-   EventSetTimer((int)MathMax(1, InpScanIntervalSeconds));
+   EventSetMillisecondTimer((uint)MathMax(100, InpScanIntervalMilliseconds));
 
-   Print("AVENGERS AI ROBOT+ v2.100 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
+   Print("AVENGERS AI ROBOT+ v2.200 started. Broker=", AccountInfoString(ACCOUNT_SERVER),
          " | Account currency=", AccountInfoString(ACCOUNT_CURRENCY),
          " | Account mode=", (int)AccountInfoInteger(ACCOUNT_TRADE_MODE),
-         " | Risk/trade=", DoubleToString(InpRiskPercent, 2), "%");
+         " | Risk/trade=", DoubleToString(InpRiskPercent, 2), "%",
+         " | Signal=", EnumToString(InpSignalTimeframe),
+         " | Trend=", EnumToString(InpTrendTimeframe),
+         " | Scan=", InpScanIntervalMilliseconds, "ms");
 
-   ScanAndTrade();
    return INIT_SUCCEEDED;
 }
 
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   Comment("");
    Print("AVENGERS AI ROBOT+ stopped. Reason=", reason);
 }
 
@@ -74,7 +82,7 @@ void OnTick()
 
 void OnTimer()
 {
-   ScanAndTrade();
+   ScanAndTradeBatch();
 }
 
 //+------------------------------------------------------------------+
@@ -189,8 +197,9 @@ double CalculateVolume(const string symbol, ENUM_ORDER_TYPE order_type,
 
 //+------------------------------------------------------------------+
 bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
-                 double &atr_value)
+                 double &atr_value, bool &data_ready)
 {
+   data_ready = false;
    int fast_handle = iMA(symbol, InpSignalTimeframe, InpFastEMA, 0, MODE_EMA, PRICE_CLOSE);
    int slow_handle = iMA(symbol, InpSignalTimeframe, InpSlowEMA, 0, MODE_EMA, PRICE_CLOSE);
    int rsi_handle  = iRSI(symbol, InpSignalTimeframe, InpRSIPeriod, PRICE_CLOSE);
@@ -238,6 +247,7 @@ bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
    IndicatorRelease(trend_slow_handle);
 
    if(!copied) return false;
+   data_ready = true;
    if(adx[0] < InpMinimumADX) return false;
 
    // CopyBuffer/CopyRates place the oldest copied bar at index 0;
@@ -284,9 +294,13 @@ void EvaluateSymbol(const string symbol)
 
    ENUM_ORDER_TYPE order_type;
    double atr = 0.0;
-   bool has_signal = BuildSignal(symbol, order_type, atr);
+   bool data_ready = false;
+   bool has_signal = BuildSignal(symbol, order_type, atr, data_ready);
+   if(!data_ready) return; // Retry next scan if broker history is still loading.
    g_last_bar[slot] = latest_closed_bar; // Evaluate each completed signal candle only once.
    if(!has_signal) return;
+   if(!InpEnableNewTrades) return;
+   if(!TradingEnvironmentAllowed()) return;
    if(order_type == ORDER_TYPE_BUY && trade_mode == SYMBOL_TRADE_MODE_SHORTONLY) return;
    if(order_type == ORDER_TYPE_SELL && trade_mode == SYMBOL_TRADE_MODE_LONGONLY) return;
 
@@ -368,19 +382,39 @@ void EvaluateSymbol(const string symbol)
 }
 
 //+------------------------------------------------------------------+
-void ScanAndTrade()
+void ScanAndTradeBatch()
 {
-   if(!InpEnableNewTrades) return;
-   if(!TradingEnvironmentAllowed()) return;
-
-   int total = SymbolsTotal(false); // Scan all symbols published by the connected broker.
+   int total = SymbolsTotal(false); // All symbols published by the connected broker.
    int limit = (InpMaxSymbols <= 0) ? total : (int)MathMin(total, InpMaxSymbols);
+   if(limit <= 0) return;
+   if(g_scan_index >= limit) g_scan_index = 0;
 
-   for(int i=0; i<limit; i++)
+   int batch = (int)MathMin(InpSymbolsPerScan, limit);
+   int scanned = 0;
+   for(int n=0; n<batch; n++)
    {
-      string symbol = SymbolName(i, false);
+      int index = g_scan_index;
+      string symbol = SymbolName(index, false);
+      g_scan_index++;
+      if(g_scan_index >= limit)
+      {
+         g_scan_index = 0;
+         g_full_scan_cycles++;
+      }
       if(symbol == "") continue;
       EvaluateSymbol(symbol);
+      scanned++;
    }
+   g_last_scanned_count = scanned;
+   g_last_scan_time = TimeCurrent();
+
+   string status = TradingEnvironmentAllowed() ? "TRADING PERMISSION ON" : "ANALYSIS ONLY - PERMISSION OFF";
+   Comment("AVENGERS AI ROBOT+ v2.200\n",
+           "Status: ", status, "\n",
+           "Broker: ", AccountInfoString(ACCOUNT_SERVER), " | Currency: ", AccountInfoString(ACCOUNT_CURRENCY), "\n",
+           "Symbols available: ", limit, " | Last batch: ", g_last_scanned_count, "\n",
+           "Scan interval: ", InpScanIntervalMilliseconds, " ms | Full cycles: ", g_full_scan_cycles, "\n",
+           "Signal: ", EnumToString(InpSignalTimeframe), " | Direction: ", EnumToString(InpTrendTimeframe), "\n",
+           "Last scan: ", TimeToString(g_last_scan_time, TIME_SECONDS));
 }
 //+------------------------------------------------------------------+
