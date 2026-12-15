@@ -80,8 +80,6 @@ bool TradingEnvironmentAllowed()
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)) return false;
    if(!MQLInfoInteger(MQL_TRADE_ALLOWED)) return false;
 
-   long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
-
    return true;
 }
 
@@ -205,7 +203,7 @@ bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
                   CopyBuffer(slow_handle, 0, 1, 3, slow) == 3 &&
                   CopyBuffer(rsi_handle,  0, 1, 3, rsi)  == 3 &&
                   CopyBuffer(atr_handle,  0, 1, 3, atr)  == 3 &&
-                  CopyBuffer(adx_handle, 0, 0, 1, adx) == 1 &&
+                  CopyBuffer(adx_handle, 0, 1, 1, adx) == 1 &&
                   CopyBuffer(trend_fast_handle, 0, 1, 1, trend_fast) == 1 &&
                   CopyBuffer(trend_slow_handle, 0, 1, 1, trend_slow) == 1 &&
                   CopyRates(symbol, InpSignalTimeframe, 1, 3, rates) == 3);
@@ -340,12 +338,12 @@ void ScanAndTrade()
    if(!InpEnableNewTrades) return;
    if(!TradingEnvironmentAllowed()) return;
 
-   int total = SymbolsTotal(true); // Scan symbols visible in Market Watch.
+   int total = SymbolsTotal(false); // Scan all symbols published by the connected broker.
    int limit = (InpMaxSymbols <= 0) ? total : (int)MathMin(total, InpMaxSymbols);
 
    for(int i=0; i<limit; i++)
    {
-      string symbol = SymbolName(i, true);
+      string symbol = SymbolName(i, false);
       if(symbol == "") continue;
       EvaluateSymbol(symbol);
    }
