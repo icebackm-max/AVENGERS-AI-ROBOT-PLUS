@@ -274,6 +274,8 @@ void EvaluateSymbol(const string symbol)
    double atr = 0.0;
    datetime bar_time = 0;
    if(!BuildSignal(symbol, order_type, atr, bar_time)) return;
+   if(order_type == ORDER_TYPE_BUY && trade_mode == SYMBOL_TRADE_MODE_SHORTONLY) return;
+   if(order_type == ORDER_TYPE_SELL && trade_mode == SYMBOL_TRADE_MODE_LONGONLY) return;
    if(bar_time == g_last_bar[slot]) return;
    g_last_bar[slot] = bar_time;
 
