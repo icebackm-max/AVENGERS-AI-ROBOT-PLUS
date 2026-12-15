@@ -220,11 +220,6 @@ bool BuildSignal(const string symbol, ENUM_ORDER_TYPE &order_type,
 
    double fast[3], slow[3], rsi[3], atr[3];
    MqlRates rates[3];
-   ArraySetAsSeries(fast, false);
-   ArraySetAsSeries(slow, false);
-   ArraySetAsSeries(rsi, false);
-   ArraySetAsSeries(atr, false);
-   ArraySetAsSeries(rates, false);
 
    bool copied = (CopyBuffer(fast_handle, 0, 1, 3, fast) == 3 &&
                   CopyBuffer(slow_handle, 0, 1, 3, slow) == 3 &&
